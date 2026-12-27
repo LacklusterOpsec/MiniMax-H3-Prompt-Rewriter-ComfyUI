@@ -486,6 +486,97 @@ def test_a_template_that_renders_is_good(tmp_path):
     assert any("renders" in line["text"] for line in found["lines"])
 
 
+# Qwen3.5's own template skips the system turn with {% continue %} and reads the
+# neighbours through loop.previtem. Plain Jinja has neither -- it calls the first
+# an unknown tag -- so a template that runs in Transformers used to be refused.
+QWEN35_STYLE = (
+    "{%- for m in messages -%}"
+    "{%- if m.role == 'system' and loop.first -%}{%- continue -%}{%- endif -%}"
+    "{%- if loop.previtem and loop.previtem.role == m.role -%}+{%- endif -%}"
+    "{{ m.role }}={{ m.content }}"
+    "{%- endfor -%}"
+)
+
+
+def test_a_template_that_skips_a_turn_with_continue_renders(tmp_path):
+    found = check_writer(tmp_path, QWEN35_STYLE)
+    assert found["verdict"] == "good"
+    assert any("renders" in line["text"] for line in found["lines"])
+
+    chat_template = importlib.import_module(f"{_PKG}.chat_template")
+    rendered = chat_template.render(
+        QWEN35_STYLE,
+        [
+            {"role": "system", "content": "You write video prompts."},
+            {"role": "user", "content": "A cat on a windowsill."},
+        ],
+    )
+    assert "user=A cat on a windowsill." in rendered
+    assert "system=" not in rendered
+
+
+# Qwen4's template wraps the assistant turn in {% generation %}, a
+# Transformers-only tag that marks the span for training loss masks. It renders
+# to nothing, so the sandbox drops it rather than calling the template broken.
+QWEN4_STYLE = (
+    "{%- for m in messages -%}{{ m.role }}={{ m.content }}"
+    "{%- if m.role == 'assistant' -%}"
+    "{%- generation -%}+{%- endgeneration -%}"
+    "{%- endif -%}"
+    "{%- endfor -%}"
+)
+
+
+def test_a_template_that_marks_generation_renders(tmp_path):
+    found = check_writer(tmp_path, QWEN4_STYLE)
+    assert found["verdict"] == "good"
+    assert any("renders" in line["text"] for line in found["lines"])
+
+    chat_template = importlib.import_module(f"{_PKG}.chat_template")
+    rendered = chat_template.render(
+        QWEN4_STYLE,
+        [
+            {"role": "user", "content": "A cat on a windowsill."},
+            {"role": "assistant", "content": "Purring."},
+        ],
+    )
+    assert "assistant=Purring.+" in rendered
+    assert "generation" not in rendered
+
+
+def test_generation_tags_render_like_the_plain_if_block_they_stand_for():
+    """Deleting the tags would keep whitespace they were trimming."""
+    chat_template = importlib.import_module(f"{_PKG}.chat_template")
+    messages = [{"role": "assistant", "content": "Purring."}]
+    cases = (
+        ("A {%- generation -%} B {%- endgeneration -%} C",
+         "A {%- if true -%} B {%- endif -%} C"),
+        ("A {%+ generation +%} B {%+ endgeneration +%} C",
+         "A {%+ if true +%} B {%+ endif +%} C"),
+        ("A {% generation %} B {% endgeneration %} C",
+         "A {% if true %} B {% endif %} C"),
+    )
+    for marked, plain in cases:
+        assert chat_template.render(marked, messages) == chat_template.render(plain, messages)
+
+
+def test_the_other_special_tokens_are_defined_for_templates():
+    chat_template = importlib.import_module(f"{_PKG}.chat_template")
+    template = "{% if pad_token is defined %}pad={{ pad_token }}{% endif %}"
+    assert chat_template.render(template, [{"role": "user", "content": "x"}]) == "pad="
+
+
+def test_a_template_that_breaks_only_on_an_assistant_turn_is_refused(tmp_path):
+    template = (
+        "{%- for m in messages -%}{{ m.content }}"
+        "{%- if m.role == 'assistant' -%}{{ raise_exception('no assistant') }}"
+        "{%- endif -%}{%- endfor -%}"
+    )
+    found = check_writer(tmp_path, template)
+    assert found["verdict"] == "bad"
+    assert any("does not render" in line["text"] for line in found["lines"])
+
+
 def test_a_template_that_does_not_render_is_refused(tmp_path):
     found = check_writer(tmp_path, "{{ raise_exception('this template wants tools') }}")
     assert found["verdict"] == "bad"

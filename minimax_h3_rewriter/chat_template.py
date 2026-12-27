@@ -11,12 +11,28 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 
 log = logging.getLogger(__name__)
 
 TEMPLATE_KEY = "tokenizer.chat_template"
 BOS_KEY = "tokenizer.ggml.bos_token_id"
 EOS_KEY = "tokenizer.ggml.eos_token_id"
+
+#: ``{% generation %}`` / ``{% endgeneration %}`` are a Transformers-only
+#: extension that marks the assistant span for training. The tags render to
+#: nothing and llama.cpp's own chat parser ignores them, but this sandbox has no
+#: such statement: a Qwen4 template carrying them fails with "unknown tag
+#: 'generation'" before the model is ever touched. They are swapped for a
+#: no-op ``if true`` block instead of being deleted so their whitespace-control
+#: markers (``-``/``+``) keep trimming exactly what Transformers trims.
+GENERATION_TAGS = re.compile(r"\{%([-+]?)\s*(?:(end)?generation)\s*([-+]?)%\}")
+
+
+def _noop_generation(match) -> str:
+    opening, closing = match.group(1), match.group(3)
+    keyword = "endif" if match.group(2) else "if true"
+    return f"{{%{opening} {keyword} {closing}%}}"
 
 
 class TemplateError(RuntimeError):
@@ -37,7 +53,14 @@ def _environment():
         # rendered prompt deterministic, which the seed contract depends on.
         return ""
 
-    env = ImmutableSandboxedEnvironment(trim_blocks=True, lstrip_blocks=True)
+    # ``loopcontrols`` is what Transformers enables, and templates rely on it:
+    # Qwen3.5's skips the empty system block with ``{% continue %}``, which Jinja
+    # rejects as an unknown tag in a plain environment.
+    env = ImmutableSandboxedEnvironment(
+        trim_blocks=True,
+        lstrip_blocks=True,
+        extensions=["jinja2.ext.loopcontrols"],
+    )
     env.globals["raise_exception"] = raise_exception
     env.globals["strftime_now"] = strftime_now
     env.filters["tojson"] = tojson
@@ -77,6 +100,7 @@ def render(
 ) -> str:
     if not template:
         raise TemplateError("the model file carries no chat template")
+    template = GENERATION_TAGS.sub(_noop_generation, template)
 
     def attempt(payload):
         return _environment().from_string(template).render(
@@ -85,6 +109,13 @@ def render(
             enable_thinking=enable_thinking,
             bos_token=bos_token,
             eos_token=eos_token,
+            # Transformers passes the whole special-token map; templates that
+            # test `is defined` on one of the others should see them too.
+            unk_token="",
+            sep_token="",
+            pad_token="",
+            cls_token="",
+            mask_token="",
             tools=None,
         )
 

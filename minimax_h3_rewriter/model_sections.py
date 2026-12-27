@@ -513,9 +513,12 @@ def _worst(lines: list) -> str:
     return "warn" if "warn" in levels else "good"
 
 
+# The probe includes an assistant turn so a template that only breaks there
+# (rather than at parse time) is caught by the model list too.
 _TEMPLATE_PROBE = (
     {"role": "system", "content": "You write video prompts."},
     {"role": "user", "content": "A cat on a windowsill."},
+    {"role": "assistant", "content": "Purring."},
 )
 
 
