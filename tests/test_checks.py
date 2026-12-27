@@ -139,6 +139,36 @@ def test_connected_but_never_cited():
     assert any("never cited" in m for m in messages(issues))
 
 
+def test_fl2va_bare_picture_names_count_as_citations():
+    """The FL2VA guide names its frames without angle brackets."""
+    body = ("[Shot 1] The cyclist starts in the framing of Picture 1 and settles "
+            "into the pose established by Picture 2 at the end of the shot.")
+    issues = review(body, task="FL2VA", having=("image", "image"))
+    assert not any("never cited" in m for m in messages(issues))
+
+
+def test_fl2va_findings_spell_pictures_as_the_guide_does():
+    body = "[Shot 1] The cyclist starts in Picture 1 and ends in Picture 3."
+    issues = review(body, task="FL2VA", having=("image", "image"))
+    assert any(
+        "Picture 3 is cited, but FL2VA only takes picture 1-2" in m
+        for m in messages(issues)
+    )
+
+
+def test_fl2va_uncited_picture_is_named_the_way_the_guide_names_it():
+    body = "[Shot 1] The cyclist starts in Picture 1."
+    issues = review(body, task="FL2VA", having=("image", "image"))
+    assert any("Picture 2 connected but never cited" in m for m in messages(issues))
+
+
+def test_fl2va_bare_audio_or_video_in_prose_is_not_a_reference():
+    body = ("[Shot 1] Picture 1 opens on a band and Picture 2 closes it. "
+            "Audio 1 is not a reference here, nor is Video 2.")
+    issues = review(body, task="FL2VA", having=("image", "image"))
+    assert not any("Audio" in m or "Video" in m for m in messages(issues))
+
+
 def test_text_only_writers_skip_connected_rules():
     body = "[Shot 1] <Picture 1> opens the scene."
     issues = review(body, task="I2VA", having=None)

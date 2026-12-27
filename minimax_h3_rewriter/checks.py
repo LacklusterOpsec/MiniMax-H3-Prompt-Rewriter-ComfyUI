@@ -86,6 +86,7 @@ ALIGNMENT_PHRASE = {
 }
 
 TAG = re.compile(r"<(Picture|Video|Audio)\s+(\d+)>")
+BARE_PICTURE = re.compile(r"(?<!<)\bPicture\s+(\d+)\b")
 ASSET_LINE = re.compile(
     r"^[ \t]*(?:(?:[-*]|\d+[.)])[ \t]+)?<?(Subject|Picture|Video|Audio)[ \t]*(\d+)\b",
     re.IGNORECASE | re.MULTILINE,
@@ -515,6 +516,18 @@ def _dialogue(body) -> list:
     return issues
 
 
+def _spell(word, number, wanted) -> str:
+    """How the guide for this task writes a reference tag.
+
+    FL2VA names its frames bare (``Picture 1``); every other guide brackets
+    them (``<Picture 1>``). Findings should quote the form the writer was
+    shown, not the one the parser happens to prefer.
+    """
+    if wanted == "fl2va" and word == "Picture":
+        return f"{word} {number}"
+    return f"<{word} {number}>"
+
+
 def _tags(text, wanted, having) -> list:
     """Reference tags against what the task takes and what the node was shown."""
     capacity = CITABLE.get(wanted)
@@ -522,18 +535,28 @@ def _tags(text, wanted, having) -> list:
     for match in TAG.finditer(text):
         word, number = match.group(1), int(match.group(2))
         cited[word] = max(cited.get(word, 0), number)
+    if wanted == "fl2va":
+        # FL2VA's guide writes its alignment line as bare `Picture 1` and
+        # `Picture 2` -- no angle brackets -- and the examples keep that form
+        # in the body. Reading only the bracketed form called a correct answer
+        # uncited, and 'fix_once' rewrote it to agree. Only pictures are named
+        # bare in that guide; a bare `Audio 1` is prose, not a reference.
+        for match in BARE_PICTURE.finditer(text):
+            number = int(match.group(1))
+            cited["Picture"] = max(cited.get("Picture", 0), number)
 
     issues = []
     if capacity:
         for word, top in sorted(cited.items()):
             allowed = capacity.get(word, 0)
+            tag = _spell(word, top, wanted)
             if allowed == 0:
                 issues.append(
                     Issue(
                         WARN,
-                        f"<{word} {top}> is cited, but {wanted.upper()} has no "
+                        f"{tag} is cited, but {wanted.upper()} has no "
                         f"{word.lower()} references",
-                         "tags",
+                        "tags",
                     )
                 )
             elif top > allowed:
@@ -541,9 +564,9 @@ def _tags(text, wanted, having) -> list:
                 issues.append(
                     Issue(
                         WARN,
-                        f"<{word} {top}> is cited, but {wanted.upper()} only takes "
+                        f"{tag} is cited, but {wanted.upper()} only takes "
                         f"{word.lower()} {span}",
-                         "tags",
+                        "tags",
                     )
                 )
 
@@ -562,9 +585,9 @@ def _tags(text, wanted, having) -> list:
             issues.append(
                 Issue(
                     WARN,
-                    f"<{word} {top}> is cited, but only {shown.get(word, 0)} "
-                    f"{word.lower()}(s) reached this node",
-                     "tags",
+                    f"{_spell(word, top, wanted)} is cited, but only "
+                    f"{shown.get(word, 0)} {word.lower()}(s) reached this node",
+                    "tags",
                 )
             )
 
@@ -573,14 +596,14 @@ def _tags(text, wanted, having) -> list:
         allowed = capacity.get(word, count) if capacity else count
         for number in range(1, min(count, allowed) + 1):
             if number > cited.get(word, 0):
-                uncited.append(f"<{word} {number}>")
+                uncited.append(_spell(word, number, wanted))
     if uncited:
         issues.append(
             Issue(
                 WARN,
                 f"{', '.join(uncited)} connected but never cited -- the model still "
                 "receives it, with no say in what it is for",
-                 "tags",
+                "tags",
             )
         )
     return issues
