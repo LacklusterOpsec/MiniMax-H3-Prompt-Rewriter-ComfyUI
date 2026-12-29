@@ -87,6 +87,7 @@ ALIGNMENT_PHRASE = {
 
 TAG = re.compile(r"<(Picture|Video|Audio)\s+(\d+)>")
 BARE_PICTURE = re.compile(r"(?<!<)\bPicture\s+(\d+)\b")
+FRAME_ALIGNMENT = re.compile(r"\bPicture (\d+) \(from \[?Shot \d+\]?\) aligns with")
 ASSET_LINE = re.compile(
     r"^[ \t]*(?:(?:[-*]|\d+[.)])[ \t]+)?<?(Subject|Picture|Video|Audio)[ \t]*(\d+)\b",
     re.IGNORECASE | re.MULTILINE,
@@ -259,6 +260,7 @@ def review(
     task="",
     duration=None,
     having=None,
+    bindings=(),
 ) -> list:
     """Everything worth saying about one answer, worst first.
 
@@ -283,6 +285,8 @@ def review(
     issues += _tags(text, wanted, having)
     if wanted == "ref2va":
         issues += _subjects(sections)
+        if bindings:
+            issues += _bindings(sections.get("subject_definitions", ""), bindings)
         issues += _length(body)
     issues.sort(key=lambda issue: issue.level != WARN)
     return issues
@@ -532,6 +536,10 @@ def _tags(text, wanted, having) -> list:
     """Reference tags against what the task takes and what the node was shown."""
     capacity = CITABLE.get(wanted)
     cited = {}
+    # Wuli-art's FL2AV template spells the alignment labels without angle brackets.
+    if wanted in ("fl2va", "l2va") and text.startswith("How the reference pictures align with the target video"):
+        for match in FRAME_ALIGNMENT.finditer(text.partition("\n")[0]):
+            cited["Picture"] = max(cited.get("Picture", 0), int(match[1]))
     for match in TAG.finditer(text):
         word, number = match.group(1), int(match.group(2))
         cited[word] = max(cited.get(word, 0), number)
@@ -606,6 +614,24 @@ def _tags(text, wanted, having) -> list:
                 "tags",
             )
         )
+    return issues
+
+
+def _bindings(definitions, bindings) -> list:
+    """Check that the requested views are cited together under their assigned subject."""
+    cited = {}
+    for line in (definitions or "").splitlines():
+        subject = SUBJECT.search(line)
+        if subject and not TAG.search(line[:subject.start()]):
+            views = {int(n) for role, n in TAG.findall(line) if role == "Picture"}
+            cited.setdefault(int(subject[1]), []).append(views)
+    issues = []
+    for binding in bindings:
+        expected = set(binding.pictures)
+        if not any(expected <= views for views in cited.get(binding.subject, ())):
+            pictures = " and ".join(f"<Picture {n}>" for n in binding.pictures)
+            issues.append(Issue(WARN, f"In subject_definitions define <Subject {binding.subject}> with {pictures} "
+                                "together on one line.", "subjects"))
     return issues
 
 
